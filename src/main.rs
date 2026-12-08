@@ -45,10 +45,13 @@ where
         }
     })?;
 
-    let page_collector = widget::PageCollector::collect(&configuration, &pages);
-    let (context, widgets) = page_collector.finish();
-
-    ui::run(path, &configuration, &context, widgets)
+    match widget::PageCollector::collect(&configuration, &pages) {
+        Ok(page_collector) => {
+            let (context, widgets) = page_collector.finish();
+            ui::run(path, &configuration, &context, widgets)
+        }
+        Err(e) => Err(format!("Failed to collect pages: {e}.")),
+    }
 }
 
 /// Initialises the application and returns the root directory and configuration.

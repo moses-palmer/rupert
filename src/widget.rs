@@ -9,7 +9,7 @@ use ratatui::{
 use crate::{
     configuration::Configuration,
     presentation::Page,
-    transform::{Context, Footnotes, Section, Sections, TableRow},
+    transform::{self, Context, Footnotes, Section, Sections, TableRow},
 };
 
 /// A widget representing a page.
@@ -64,21 +64,25 @@ impl<'a> PageCollector<'a> {
     /// # Arguments
     /// *  `_configuration` - The application configuration.
     /// *  `iter` - The pages to collect.
-    pub fn collect(_configuration: &'a Configuration, iter: &'a Vec<Page<'a>>) -> Self {
-        let mut context = Context::empty();
-        let (sections, footnotes) = iter.iter().fold(
-            (Vec::new(), Vec::new()),
-            |(mut sections, mut footnotes), page| {
-                sections.push(Sections::from_page(&mut context, page));
-                footnotes.push(context.footnotes.extract_references());
-                (sections, footnotes)
-            },
-        );
-        Self {
+    pub fn collect(
+        _configuration: &'a Configuration,
+        iter: &'a Vec<Page<'a>>,
+    ) -> Result<Self, transform::Error> {
+        let mut context = Context::empty()?;
+        let (sections, footnotes) =
+            iter.iter()
+                .fold(Ok((Vec::new(), Vec::new())), |acc, page| {
+                    acc.and_then(|(mut sections, mut footnotes)| {
+                        sections.push(Sections::from_page(&mut context, page)?);
+                        footnotes.push(context.footnotes.extract_references());
+                        Ok((sections, footnotes))
+                    })
+                })?;
+        Ok(Self {
             context,
             sections,
             footnotes: footnotes.into_iter().map(FootnoteIndices).collect(),
-        }
+        })
     }
 
     /// Finishes page collection.
