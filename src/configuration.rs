@@ -98,19 +98,6 @@ impl Commands {
         F: Fn(&str) -> Option<&'a str> + 'a,
         P: AsRef<Path>,
     {
-        let cwd = match path
-            .as_ref()
-            .parent()
-            .map(|path| path.to_path_buf())
-            .unwrap_or_else(|| ".".into())
-            .canonicalize()
-        {
-            Ok(path) => path,
-            Err(e) => {
-                eprintln!("Failed to retrieve path to presentation: {e}");
-                return;
-            }
-        };
         let absolute = match path.as_ref().canonicalize() {
             Ok(path) => path,
             Err(e) => {
@@ -120,7 +107,7 @@ impl Commands {
         };
         let presentation_path = absolute.to_string_lossy();
         match command.as_ref().map(|command| {
-            command.execute(cwd, |key| match key {
+            command.execute(|key| match key {
                 "presentation.path" => Some(&presentation_path),
                 k => replacements(k),
             })
@@ -163,16 +150,10 @@ impl Command {
     /// `replacements("token.name")`, and the string is replaced if a value is returned.
     ///
     /// # Arguments
-    /// *  `cwd` - The current working directory for the command.
     /// *  `replacements` - A function converting keys to replacement strings.
-    pub fn execute<'a, F, P>(
-        &self,
-        cwd: P,
-        replacements: F,
-    ) -> Result<process::ExitStatus, io::Error>
+    pub fn execute<'a, F>(&self, replacements: F) -> Result<process::ExitStatus, io::Error>
     where
         F: Fn(&str) -> Option<&'a str> + 'a,
-        P: AsRef<Path>,
     {
         process::Command::new(&self.binary)
             .args(
@@ -180,7 +161,6 @@ impl Command {
                     .iter()
                     .map(|argument| interpolate(argument, |key| replacements(key))),
             )
-            .current_dir(cwd)
             .spawn()?
             .wait()
     }

@@ -19,6 +19,9 @@ where
             e
         )
     })?;
+    if let Some(dir) = path.as_ref().parent() {
+        let _ = env::set_current_dir(dir);
+    }
 
     let configuration = configuration::Configuration::from(
         presentation
