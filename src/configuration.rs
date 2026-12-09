@@ -1,9 +1,4 @@
-use std::env;
-use std::fs;
-use std::io;
-use std::ops::Range;
-use std::path::Path;
-use std::process;
+use std::{env, fs, io, ops::Range, path::Path, process};
 
 use rupert_macros::{Partial, partial_derive};
 use serde::{Deserialize, Serialize};

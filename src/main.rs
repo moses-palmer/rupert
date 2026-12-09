@@ -1,6 +1,4 @@
-use std::env;
-use std::path;
-use std::process;
+use std::{env, path, process};
 
 mod configuration;
 mod presentation;

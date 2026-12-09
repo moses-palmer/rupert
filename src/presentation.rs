@@ -1,11 +1,10 @@
-use std::cell::RefCell;
-use std::fs;
-use std::io;
-use std::path::Path;
+use std::{cell::RefCell, fs, io, path::Path};
 
-use comrak::Arena;
-use comrak::arena_tree::Node;
-use comrak::nodes::{Ast, NodeValue};
+use comrak::{
+    Arena,
+    arena_tree::Node,
+    nodes::{Ast, NodeValue},
+};
 use serde::{Deserialize, Serialize};
 
 use crate::configuration::ConfigurationFragment;

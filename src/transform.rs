@@ -1,17 +1,21 @@
-use std::cell::RefCell;
-use std::collections::HashSet;
-use std::ops::Deref;
+use std::{cell::RefCell, collections::HashSet, ops::Deref};
 
-use comrak::arena_tree::Node;
-use comrak::nodes::{Ast, ListDelimType, ListType, NodeValue};
+use comrak::{
+    arena_tree::Node,
+    nodes::{Ast, ListDelimType, ListType, NodeValue},
+};
 
-use syntect::easy::HighlightLines;
-use syntect::highlighting::{Color as SyntectColor, FontStyle, Theme, ThemeSet};
-use syntect::parsing::SyntaxSet;
-use syntect::util::LinesWithEndings;
+use syntect::{
+    easy::HighlightLines,
+    highlighting::{Color as SyntectColor, FontStyle, Theme, ThemeSet},
+    parsing::SyntaxSet,
+    util::LinesWithEndings,
+};
 
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
+use ratatui::{
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
+};
 
 use crate::presentation::Page;
 
