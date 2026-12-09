@@ -1,12 +1,16 @@
-use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, Widget, Wrap};
+use ratatui::{
+    buffer::Buffer,
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
+    widgets::{Block, Borders, Paragraph, Row, Table, Widget, Wrap},
+};
 
-use crate::configuration::Configuration;
-use crate::presentation::Page;
-use crate::transform::{Context, Footnotes, Section, Sections, TableRow};
+use crate::{
+    configuration::Configuration,
+    presentation::Page,
+    transform::{self, Context, Footnotes, Section, Sections, TableRow},
+};
 
 /// A widget representing a page.
 pub struct PageWidget<'a> {
@@ -60,21 +64,25 @@ impl<'a> PageCollector<'a> {
     /// # Arguments
     /// *  `_configuration` - The application configuration.
     /// *  `iter` - The pages to collect.
-    pub fn collect(_configuration: &'a Configuration, iter: &'a Vec<Page<'a>>) -> Self {
-        let mut context = Context::empty();
-        let (sections, footnotes) = iter.iter().fold(
-            (Vec::new(), Vec::new()),
-            |(mut sections, mut footnotes), page| {
-                sections.push(Sections::from_page(&mut context, page));
-                footnotes.push(context.footnotes.extract_references());
-                (sections, footnotes)
-            },
-        );
-        Self {
+    pub fn collect(
+        _configuration: &'a Configuration,
+        iter: &'a Vec<Page<'a>>,
+    ) -> Result<Self, transform::Error> {
+        let mut context = Context::empty()?;
+        let (sections, footnotes) =
+            iter.iter()
+                .fold(Ok((Vec::new(), Vec::new())), |acc, page| {
+                    acc.and_then(|(mut sections, mut footnotes)| {
+                        sections.push(Sections::from_page(&mut context, page)?);
+                        footnotes.push(context.footnotes.extract_references());
+                        Ok((sections, footnotes))
+                    })
+                })?;
+        Ok(Self {
             context,
             sections,
             footnotes: footnotes.into_iter().map(FootnoteIndices).collect(),
-        }
+        })
     }
 
     /// Finishes page collection.
@@ -137,9 +145,7 @@ impl<'a> Widget for &'a FootnoteListing<'a> {
                     let layout = Layout::default()
                         .direction(Direction::Horizontal)
                         .margin(0)
-                        .constraints(
-                            [Constraint::Length(margin), Constraint::Max(area.width)].as_ref(),
-                        )
+                        .constraints([Constraint::Length(margin), Constraint::Max(area.width)])
                         .split(rect);
                     Paragraph::new(Text::from(index.clone())).render(layout[0], buf);
                     sections.render(layout[1], buf);
@@ -442,18 +448,15 @@ impl<'a> Section<'a> {
     fn render_block_quote(area: Rect, buf: &mut Buffer, content: &Sections<'a>) {
         let parts = Layout::default()
             .direction(Direction::Vertical)
-            .constraints([Constraint::Length(1), Constraint::Max(area.height)].as_ref())
+            .constraints([Constraint::Length(1), Constraint::Max(area.height)])
             .split(area);
         Paragraph::new("❠").render(parts[0], buf);
         let parts = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints(
-                [
-                    Constraint::Length(Self::INDENT / 2),
-                    Constraint::Max(area.width),
-                ]
-                .as_ref(),
-            )
+            .constraints([
+                Constraint::Length(Self::INDENT / 2),
+                Constraint::Max(area.width),
+            ])
             .split(parts[1]);
         content.render(parts[1], buf);
     }
@@ -488,13 +491,10 @@ impl<'a> Section<'a> {
     ) {
         let parts = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints(
-                [
-                    Constraint::Length(Self::INDENT),
-                    Constraint::Max(area.width),
-                ]
-                .as_ref(),
-            )
+            .constraints([
+                Constraint::Length(Self::INDENT),
+                Constraint::Max(area.width),
+            ])
             .split(area);
         Paragraph::new(format!("{ordinal}{delimiter}")).render(parts[0], buf);
         content.render(parts[1], buf);
@@ -508,13 +508,10 @@ impl<'a> Section<'a> {
     ) {
         let parts = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints(
-                [
-                    Constraint::Length(Self::INDENT),
-                    Constraint::Max(area.width),
-                ]
-                .as_ref(),
-            )
+            .constraints([
+                Constraint::Length(Self::INDENT),
+                Constraint::Max(area.width),
+            ])
             .split(area);
         Paragraph::new(format!("{}", '•')).render(parts[0], buf);
         content.render(parts[1], buf);

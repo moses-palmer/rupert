@@ -1,19 +1,54 @@
-use std::cell::RefCell;
-use std::collections::HashSet;
-use std::ops::Deref;
+use std::{cell::RefCell, collections::HashSet, ops::Deref};
 
-use comrak::arena_tree::Node;
-use comrak::nodes::{Ast, ListDelimType, ListType, NodeValue};
+use comrak::{
+    arena_tree::Node,
+    nodes::{Ast, ListDelimType, ListType, NodeValue},
+};
 
-use syntect::easy::HighlightLines;
-use syntect::highlighting::{Color as SyntectColor, FontStyle, Theme, ThemeSet};
-use syntect::parsing::SyntaxSet;
-use syntect::util::LinesWithEndings;
+use syntect::{
+    easy::HighlightLines,
+    highlighting::{Color as SyntectColor, FontStyle, Theme, ThemeSet},
+    parsing::SyntaxSet,
+    util::LinesWithEndings,
+};
 
-use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::{Line, Span, Text};
+use ratatui::{
+    style::{Color, Modifier, Style},
+    text::{Line, Span, Text},
+};
 
 use crate::presentation::Page;
+
+#[derive(Clone, Debug)]
+pub enum Error {
+    /// The context could not be generated.
+    Context {
+        /// The error message.
+        message: String,
+    },
+
+    /// An unsupported element was encountered.
+    UnsupportedElement {
+        /// The unsupported element.
+        node: NodeValue,
+
+        /// The line number of the unsupported element.
+        line: u32,
+    },
+}
+
+impl ::std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Context { message } => {
+                write!(f, "failed to generate context: {message}")
+            }
+            Error::UnsupportedElement { node, line } => {
+                write!(f, "unsupported element {node:?} on line {line}")
+            }
+        }
+    }
+}
 
 /// A collection of sections.
 #[derive(Clone, Debug)]
@@ -31,12 +66,12 @@ impl<'a> Sections<'a> {
     /// # Arguments
     /// *  `context` - The context used during transform.
     /// *  `page` - The source page.
-    pub fn from_page(context: &mut Context<'a>, page: &'a Page<'a>) -> Self {
+    pub fn from_page(context: &mut Context<'a>, page: &'a Page<'a>) -> Result<Self, Error> {
         let mut sections = Vec::new();
         for source in page.nodes() {
-            section(context, source, &mut sections, Style::default());
+            section(context, source, &mut sections, Style::default())?;
         }
-        sections.into()
+        Ok(sections.into())
     }
 
     /// Reorders all ordered list items in a list of sections.
@@ -161,15 +196,17 @@ pub struct Context<'a> {
 
 impl<'a> Context<'a> {
     /// Constructs an empty context.
-    pub fn empty() -> Self {
-        Context {
+    pub fn empty() -> Result<Self, Error> {
+        Ok(Context {
             footnotes: Default::default(),
             syntax_set: SyntaxSet::load_defaults_newlines(),
             theme: ThemeSet::load_defaults()
                 .themes
                 .remove("base16-ocean.dark")
-                .expect("failed to load theme"),
-        }
+                .ok_or_else(|| Error::Context {
+                    message: format!("failed to load theme"),
+                })?,
+        })
     }
 }
 
@@ -319,10 +356,11 @@ fn sections<'a>(
     source: &'a Node<'a, RefCell<Ast>>,
     target: &mut Vec<Section<'a>>,
     style: Style,
-) {
+) -> Result<(), Error> {
     for source in source.children() {
-        section(context, source, target, style);
+        section(context, source, target, style)?;
     }
+    Ok(())
 }
 
 /// Handles a single block element.
@@ -337,7 +375,7 @@ fn section<'a>(
     source: &'a Node<'a, RefCell<Ast>>,
     target: &mut Vec<Section<'a>>,
     style: Style,
-) {
+) -> Result<(), Error> {
     let node = &source.data.borrow().value;
     match node {
         NodeValue::BlockQuote => {
@@ -349,9 +387,10 @@ fn section<'a>(
                 style
                     .add_modifier(Modifier::DIM)
                     .add_modifier(Modifier::ITALIC),
-            );
+            )?;
             let content = content.into();
             target.push(Section::BlockQuote { content });
+            Ok(())
         }
 
         NodeValue::CodeBlock(code) => {
@@ -390,9 +429,10 @@ fn section<'a>(
                 Err(_) => Text::raw(text),
             };
             target.push(Section::Code { text });
+            Ok(())
         }
 
-        NodeValue::FrontMatter(_) => {}
+        NodeValue::FrontMatter(_) => Ok(()),
 
         NodeValue::FootnoteDefinition(footnote) => {
             let mut content = Vec::new();
@@ -401,9 +441,10 @@ fn section<'a>(
                 source,
                 &mut content,
                 style.add_modifier(Modifier::DIM),
-            );
+            )?;
             let content = content.into();
             context.footnotes.definition(&footnote.name, content);
+            Ok(())
         }
 
         NodeValue::Heading(heading) => {
@@ -411,14 +452,15 @@ fn section<'a>(
                 context,
                 source.children(),
                 style.add_modifier(Modifier::UNDERLINED),
-            );
+            )?;
             let level = heading.level;
             target.push(Section::Heading { text, level });
+            Ok(())
         }
 
         NodeValue::Item(item) => {
             let mut content = Vec::new();
-            sections(context, source, &mut content, style);
+            sections(context, source, &mut content, style)?;
             let content = Sections::from(content);
             target.push(match item.list_type {
                 ListType::Ordered => Section::ListItemOrdered {
@@ -433,26 +475,30 @@ fn section<'a>(
                     content,
                     bullet: item.bullet_char.into(),
                 },
-            })
+            });
+            Ok(())
         }
 
         NodeValue::List(list) => {
             let mut content = Vec::new();
-            sections(context, source, &mut content, style);
+            sections(context, source, &mut content, style)?;
             let mut content = Sections::from(content);
             content.inner_margin = 0;
             content.list_item_reorder(list.start);
             target.push(Section::List { content });
+            Ok(())
         }
 
         NodeValue::Paragraph => {
-            let text = Line::from(root_inlines(context, source.children(), style)).into();
+            let text = Line::from(root_inlines(context, source.children(), style)?).into();
             target.push(Section::Paragraph { text });
+            Ok(())
         }
 
         NodeValue::Table(_) => {
             target.push(Section::Table { rows: Vec::new() });
-            sections(context, source, target, style);
+            sections(context, source, target, style)?;
+            Ok(())
         }
 
         NodeValue::TableCell => {
@@ -463,46 +509,43 @@ fn section<'a>(
                     None
                 }
             }) {
-                let text = Line::from(root_inlines(context, source.children(), style)).into();
+                let text = Line::from(root_inlines(context, source.children(), style)?).into();
                 row.push(text);
             }
+            Ok(())
         }
 
         NodeValue::TableRow(v) => {
             if let Some(Section::Table { rows, .. }) = target.last_mut() {
                 rows.push(TableRow::new(v.header));
-                sections(context, source, target, style);
+                sections(context, source, target, style)?;
             }
+            Ok(())
         }
 
         NodeValue::ThematicBreak(_) => {
             target.push(Section::ThematicBreak);
+            Ok(())
         }
 
         // TODO: Enable description lists and handle them
         NodeValue::DescriptionDetails
         | NodeValue::DescriptionItem(_)
-        | NodeValue::DescriptionTerm => {
-            unimplemented!(
-                "Description lists are not supported, but found on line {}",
-                source.data.borrow().sourcepos.start.line,
-            )
-        }
+        | NodeValue::DescriptionTerm => Err(Error::UnsupportedElement {
+            node: node.clone(),
+            line: source.data.borrow().sourcepos.start.line as u32,
+        }),
 
         // These are not supported
-        NodeValue::HtmlBlock(_) => {
-            unimplemented!(
-                "The element {:?} on line {} is not supported.",
-                node,
-                source.data.borrow().sourcepos.start.line
-            )
-        }
+        NodeValue::HtmlBlock(_) => Err(Error::UnsupportedElement {
+            node: node.clone(),
+            line: source.data.borrow().sourcepos.start.line as u32,
+        }),
 
-        _ => unimplemented!(
-            "{:?} was unexpected on line {}",
-            node,
-            source.data.borrow().sourcepos.start.line,
-        ),
+        _ => Err(Error::UnsupportedElement {
+            node: node.clone(),
+            line: source.data.borrow().sourcepos.start.line as u32,
+        }),
     }
 }
 
@@ -516,10 +559,12 @@ fn root_inlines<'a>(
     context: &mut Context,
     nodes: impl Iterator<Item = &'a Node<'a, RefCell<Ast>>>,
     style: Style,
-) -> Vec<Span<'a>> {
-    nodes.fold(Vec::new(), |mut target, source| {
-        inline(context, source, &mut target, style);
-        target
+) -> Result<Vec<Span<'a>>, Error> {
+    nodes.fold(Ok(Vec::new()), |target, source| {
+        target.and_then(|mut target| {
+            inline(context, source, &mut target, style)?;
+            Ok(target)
+        })
     })
 }
 
@@ -535,10 +580,11 @@ fn inlines<'a>(
     source: &'a Node<'a, RefCell<Ast>>,
     target: &mut Vec<Span<'a>>,
     style: Style,
-) {
+) -> Result<(), Error> {
     for source in source.children() {
-        inline(context, source, target, style)
+        inline(context, source, target, style)?;
     }
+    Ok(())
 }
 
 /// Handles a single inline element.
@@ -553,11 +599,14 @@ fn inline<'a>(
     source: &'a Node<'a, RefCell<Ast>>,
     target: &mut Vec<Span<'a>>,
     style: Style,
-) {
+) -> Result<(), Error> {
     use NodeValue::*;
     let node = &source.data.borrow().value;
     match node {
-        Code(code) => target.push(Span::raw(code.literal.to_owned())),
+        Code(code) => {
+            target.push(Span::raw(code.literal.to_owned()));
+            Ok(())
+        }
 
         Emph(_) => {
             inlines(
@@ -565,16 +614,19 @@ fn inline<'a>(
                 source,
                 target,
                 style.add_modifier(Modifier::ITALIC),
-            );
+            )?;
+            Ok(())
         }
 
         FootnoteReference(footnote) => {
             let index = context.footnotes.reference(&footnote.name);
-            target.push(Footnotes::index_to_superscript(index).to_string().into())
+            target.push(Footnotes::index_to_superscript(index).to_string().into());
+            Ok(())
         }
 
         LineBreak => {
             target.push(Span::raw("\n"));
+            Ok(())
         }
 
         Link(link) => {
@@ -583,14 +635,19 @@ fn inline<'a>(
                 source,
                 target,
                 style.add_modifier(Modifier::UNDERLINED).fg(Color::Blue),
-            );
+            )?;
             target.push(Span::styled(format!(" <{}>", link.url), style));
+            Ok(())
         }
 
-        SoftBreak => target.push(Span::raw(" ")),
+        SoftBreak => {
+            target.push(Span::raw(" "));
+            Ok(())
+        }
 
         Strong(_) => {
-            inlines(context, source, target, style.add_modifier(Modifier::BOLD));
+            inlines(context, source, target, style.add_modifier(Modifier::BOLD))?;
+            Ok(())
         }
 
         Strikethrough(_) => {
@@ -599,42 +656,36 @@ fn inline<'a>(
                 source,
                 target,
                 style.add_modifier(Modifier::CROSSED_OUT),
-            );
+            )?;
+            Ok(())
         }
 
         Text(text) => {
             target.push(Span::styled(text.to_owned(), style));
+            Ok(())
         }
 
         // TODO: Enable superscript and handle it
-        Superscript => {
-            unimplemented!(
-                "Superscript is are not supported, but found on line {}",
-                source.data.borrow().sourcepos.start.line,
-            )
-        }
+        Superscript => Err(Error::UnsupportedElement {
+            node: node.clone(),
+            line: source.data.borrow().sourcepos.start.line as u32,
+        }),
 
         // TODO: Enable task item lists and handle them
-        TaskItem(_) => {
-            unimplemented!(
-                "Task item lists are not supported, but found on line {}",
-                source.data.borrow().sourcepos.start.line,
-            )
-        }
+        TaskItem(_) => Err(Error::UnsupportedElement {
+            node: node.clone(),
+            line: source.data.borrow().sourcepos.start.line as u32,
+        }),
 
         // These are not supported
-        HtmlInline(_) | Image(_) => {
-            unimplemented!(
-                "The element {:?} on line {} is not supported.",
-                node,
-                source.data.borrow().sourcepos.start.line
-            )
-        }
+        HtmlInline(_) | Image(_) => Err(Error::UnsupportedElement {
+            node: node.clone(),
+            line: source.data.borrow().sourcepos.start.line as u32,
+        }),
 
-        _ => unimplemented!(
-            "{:?} was unexpected on line {}",
-            node,
-            source.data.borrow().sourcepos.start.line,
-        ),
+        _ => Err(Error::UnsupportedElement {
+            node: node.clone(),
+            line: source.data.borrow().sourcepos.start.line as u32,
+        }),
     }
 }

@@ -1,20 +1,24 @@
-use std::io;
-use std::path::Path;
+use std::{io, path::Path};
 
-use crossterm::event::{self, Event, KeyCode};
-use crossterm::execute;
-use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
-use ratatui::backend::CrosstermBackend;
+use crossterm::{
+    event::{self, Event, KeyCode},
+    execute,
+    terminal::{EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{
+    Frame,
+    backend::CrosstermBackend,
+    layout::{Alignment, Constraint, Direction, Layout},
+    style::{Color, Style},
+    text::Text,
+    widgets::{Block, BorderType, Borders, Paragraph},
+};
 
-use ratatui::Frame;
-use ratatui::layout::{Alignment, Constraint, Direction, Layout};
-use ratatui::style::{Color, Style};
-use ratatui::text::Text;
-use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
-
-use crate::configuration::Configuration;
-use crate::transform::{Context, color};
-use crate::widget::PageWidget;
+use crate::{
+    configuration::Configuration,
+    transform::{Context, color},
+    widget::PageWidget,
+};
 
 /// Runs the UI main loop.
 ///
@@ -101,7 +105,7 @@ fn render(
     let main_layout = Layout::default()
         .direction(Direction::Vertical)
         .margin(0)
-        .constraints([Constraint::Length(area.height - 3), Constraint::Length(1)].as_ref())
+        .constraints([Constraint::Length(area.height - 3), Constraint::Length(1)])
         .split(content_rect);
 
     frame.render_widget(presentation_window, area);

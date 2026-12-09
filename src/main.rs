@@ -1,6 +1,4 @@
-use std::env;
-use std::path;
-use std::process;
+use std::{env, path, process};
 
 mod configuration;
 mod presentation;
@@ -21,6 +19,9 @@ where
             e
         )
     })?;
+    if let Some(dir) = path.as_ref().parent() {
+        let _ = env::set_current_dir(dir);
+    }
 
     let configuration = configuration::Configuration::from(
         presentation
@@ -44,10 +45,13 @@ where
         }
     })?;
 
-    let page_collector = widget::PageCollector::collect(&configuration, &pages);
-    let (context, widgets) = page_collector.finish();
-
-    ui::run(path, &configuration, &context, widgets)
+    match widget::PageCollector::collect(&configuration, &pages) {
+        Ok(page_collector) => {
+            let (context, widgets) = page_collector.finish();
+            ui::run(path, &configuration, &context, widgets)
+        }
+        Err(e) => Err(format!("Failed to collect pages: {e}.")),
+    }
 }
 
 /// Initialises the application and returns the root directory and configuration.
