@@ -9,7 +9,7 @@ use ratatui::{
 use crate::{
     configuration::Configuration,
     presentation::Page,
-    transform::{self, Context, Footnotes, Section, Sections, TableRow},
+    transform::{self, Content, Context, Footnotes, Section, Sections, TableRow},
 };
 
 /// A widget representing a page.
@@ -245,7 +245,7 @@ impl<'a> Section<'a> {
             ListItemUnordered { content, bullet } => {
                 Self::height_list_item_unordered(width, content, bullet)
             }
-            Paragraph { text } => Self::height_paragraph(width, text),
+            Paragraph { content } => Self::height_paragraph(width, content),
             Table { rows } => Self::height_table(width, rows),
             ThematicBreak => Self::height_thematic_break(width),
         }
@@ -272,10 +272,12 @@ impl<'a> Section<'a> {
         text.height() as u16
     }
 
-    fn height_heading(width: u16, text: &[Span<'a>], level: &u8) -> u16 {
-        // A heading is a single line, with an additional header determined by
-        // the level
-        Self::height_line(width, *level as u16 + 1, text)
+    fn height_heading(width: u16, text: &Text<'a>, level: &u8) -> u16 {
+        // A heading is a single line, with an additional header determined by the level
+        text.lines
+            .first()
+            .map(|line| Self::height_line(width, *level as u16 + 1, &line.spans))
+            .unwrap_or(0)
     }
 
     fn height_list(width: u16, content: &Sections<'a>) -> u16 {
@@ -298,20 +300,14 @@ impl<'a> Section<'a> {
         content.height(width)
     }
 
-    fn height_paragraph(width: u16, text: &Text<'a>) -> u16 {
-        // The height of a paragraph is the height of its wrapped lines if it
-        // contains any non-whitespace characters
-        if text
-            .lines
-            .iter()
-            .any(|line| Self::contains_non_whitespace(&line.spans))
-        {
-            text.lines
+    fn height_paragraph(width: u16, content: &Content<'a>) -> u16 {
+        match content {
+            Content::Text(text) => text
+                .lines
                 .iter()
+                .filter(|line| Self::contains_non_whitespace(&line.spans))
                 .map(|line| Self::height_line(width, 0, &line.spans))
-                .sum::<u16>()
-        } else {
-            0
+                .sum(),
         }
     }
 
@@ -439,7 +435,7 @@ impl<'a> Section<'a> {
             ListItemUnordered { content, bullet } => {
                 Self::render_list_item_unordered(area, buf, content, bullet)
             }
-            Paragraph { text } => Self::render_paragraph(area, buf, text),
+            Paragraph { content } => Self::render_paragraph(area, buf, content),
             Table { rows } => Self::render_table(area, buf, rows),
             ThematicBreak => Self::render_thematic_break(area, buf),
         }
@@ -465,9 +461,13 @@ impl<'a> Section<'a> {
         Paragraph::new(text.clone()).render(area, buf);
     }
 
-    fn render_heading(area: Rect, buf: &mut Buffer, text: &[Span<'a>], level: &u8) {
+    fn render_heading(area: Rect, buf: &mut Buffer, text: &Text<'a>, level: &u8) {
         Paragraph::new({
-            let mut text = text.to_vec();
+            let mut text = text
+                .lines
+                .first()
+                .map(|line| line.spans.to_vec())
+                .unwrap_or_else(Vec::new);
             text.insert(
                 0,
                 Span::raw(std::iter::repeat_n('#', *level as usize).collect::<String>() + " "),
@@ -517,15 +517,19 @@ impl<'a> Section<'a> {
         content.render(parts[1], buf);
     }
 
-    fn render_paragraph(area: Rect, buf: &mut Buffer, text: &Text<'a>) {
-        if text
-            .lines
-            .iter()
-            .any(|line| Self::contains_non_whitespace(&line.spans))
-        {
-            Paragraph::new(text.clone())
-                .wrap(Wrap { trim: true })
-                .render(area, buf);
+    fn render_paragraph(area: Rect, buf: &mut Buffer, content: &Content<'a>) {
+        match content {
+            Content::Text(text) => {
+                if text
+                    .lines
+                    .iter()
+                    .any(|line| Self::contains_non_whitespace(&line.spans))
+                {
+                    Paragraph::new(text.clone())
+                        .wrap(Wrap { trim: true })
+                        .render(area, buf);
+                }
+            }
         }
     }
 
