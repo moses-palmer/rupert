@@ -1,15 +1,18 @@
+use std::ops::DerefMut;
+
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span, Text},
     widgets::{Block, Borders, Paragraph, Row, Table, Widget, Wrap},
 };
+use ratatui_image::{Resize, StatefulImage};
 
 use crate::{
     configuration::Configuration,
     presentation::Page,
-    transform::{self, Context, Footnotes, Section, Sections, TableRow},
+    transform::{self, Content, Context, Footnotes, Section, Sections, TableRow},
 };
 
 /// A widget representing a page.
@@ -245,7 +248,7 @@ impl<'a> Section<'a> {
             ListItemUnordered { content, bullet } => {
                 Self::height_list_item_unordered(width, content, bullet)
             }
-            Paragraph { text } => Self::height_paragraph(width, text),
+            Paragraph { content } => Self::height_paragraph(width, content),
             Table { rows } => Self::height_table(width, rows),
             ThematicBreak => Self::height_thematic_break(width),
         }
@@ -272,10 +275,12 @@ impl<'a> Section<'a> {
         text.height() as u16
     }
 
-    fn height_heading(width: u16, text: &[Span<'a>], level: &u8) -> u16 {
-        // A heading is a single line, with an additional header determined by
-        // the level
-        Self::height_line(width, *level as u16 + 1, text)
+    fn height_heading(width: u16, text: &Text<'a>, level: &u8) -> u16 {
+        // A heading is a single line, with an additional header determined by the level
+        text.lines
+            .first()
+            .map(|line| Self::height_line(width, *level as u16 + 1, &line.spans))
+            .unwrap_or(0)
     }
 
     fn height_list(width: u16, content: &Sections<'a>) -> u16 {
@@ -298,20 +303,19 @@ impl<'a> Section<'a> {
         content.height(width)
     }
 
-    fn height_paragraph(width: u16, text: &Text<'a>) -> u16 {
-        // The height of a paragraph is the height of its wrapped lines if it
-        // contains any non-whitespace characters
-        if text
-            .lines
-            .iter()
-            .any(|line| Self::contains_non_whitespace(&line.spans))
-        {
-            text.lines
+    fn height_paragraph(width: u16, content: &Content<'a>) -> u16 {
+        match content {
+            Content::Text(text) => text
+                .lines
                 .iter()
+                .filter(|line| Self::contains_non_whitespace(&line.spans))
                 .map(|line| Self::height_line(width, 0, &line.spans))
-                .sum::<u16>()
-        } else {
-            0
+                .sum(),
+            Content::Image { image, title, alt } => {
+                title.as_ref().map(|_| 1).unwrap_or(0)
+                    + image.height()
+                    + alt.as_ref().map(|_| 1).unwrap_or(0)
+            }
         }
     }
 
@@ -439,7 +443,7 @@ impl<'a> Section<'a> {
             ListItemUnordered { content, bullet } => {
                 Self::render_list_item_unordered(area, buf, content, bullet)
             }
-            Paragraph { text } => Self::render_paragraph(area, buf, text),
+            Paragraph { content } => Self::render_paragraph(area, buf, content),
             Table { rows } => Self::render_table(area, buf, rows),
             ThematicBreak => Self::render_thematic_break(area, buf),
         }
@@ -465,9 +469,13 @@ impl<'a> Section<'a> {
         Paragraph::new(text.clone()).render(area, buf);
     }
 
-    fn render_heading(area: Rect, buf: &mut Buffer, text: &[Span<'a>], level: &u8) {
+    fn render_heading(area: Rect, buf: &mut Buffer, text: &Text<'a>, level: &u8) {
         Paragraph::new({
-            let mut text = text.to_vec();
+            let mut text = text
+                .lines
+                .first()
+                .map(|line| line.spans.to_vec())
+                .unwrap_or_else(Vec::new);
             text.insert(
                 0,
                 Span::raw(std::iter::repeat_n('#', *level as usize).collect::<String>() + " "),
@@ -517,15 +525,70 @@ impl<'a> Section<'a> {
         content.render(parts[1], buf);
     }
 
-    fn render_paragraph(area: Rect, buf: &mut Buffer, text: &Text<'a>) {
-        if text
-            .lines
-            .iter()
-            .any(|line| Self::contains_non_whitespace(&line.spans))
-        {
-            Paragraph::new(text.clone())
-                .wrap(Wrap { trim: true })
-                .render(area, buf);
+    fn render_paragraph(area: Rect, buf: &mut Buffer, content: &Content<'a>) {
+        match content {
+            Content::Text(text) => {
+                if text
+                    .lines
+                    .iter()
+                    .any(|line| Self::contains_non_whitespace(&line.spans))
+                {
+                    Paragraph::new(text.clone())
+                        .wrap(Wrap { trim: true })
+                        .render(area, buf);
+                }
+            }
+            Content::Image { image, title, alt } => {
+                let mut protocol = image.protocol.lock().unwrap();
+
+                let size_for = protocol.size_for(Resize::Scale(None), area.into());
+                let size = size_for.unwrap_or_else(|| *image.previous_size.lock().unwrap());
+                if size_for.is_some() {
+                    *image.previous_size.lock().unwrap() = size;
+                }
+
+                if size.width > 0 || size.height > 0 {
+                    const ALT_MIN_HEIGHT: u16 = 3;
+                    const TITLE_MIN_HEIGHT: u16 = 2;
+                    let show_alt = alt.is_some() && area.height > ALT_MIN_HEIGHT;
+                    let alt_d = if show_alt { 1 } else { 0 };
+                    let show_title = title.is_some() && area.height > TITLE_MIN_HEIGHT;
+                    let title_d = if show_title { 1 } else { 0 };
+
+                    let image_width = size.width.min(area.width);
+                    let image_area = Rect::new(
+                        area.x + (area.width - size.width) / 2,
+                        area.y + alt_d,
+                        image_width,
+                        area.height - title_d - alt_d,
+                    );
+
+                    if let Some(alt) = alt.as_ref().filter(|_| show_alt) {
+                        let area = area.clone().resize((area.width, 1).into());
+                        ratatui::widgets::Paragraph::new(alt.clone())
+                            .centered()
+                            .bold()
+                            .render(area, buf);
+                    }
+                    ratatui::widgets::StatefulWidget::render(
+                        StatefulImage::new(),
+                        image_area,
+                        buf,
+                        protocol.deref_mut(),
+                    );
+                    if let Some(title) = title.as_ref().filter(|_| show_title) {
+                        let area = {
+                            let mut a = area.clone().resize((area.width, 1).into());
+                            a.y = area.y + area.height - 1;
+                            a
+                        };
+                        ratatui::widgets::Paragraph::new(Line::from(title.as_str()))
+                            .centered()
+                            .italic()
+                            .render(area, buf);
+                    }
+                }
+            }
         }
     }
 
