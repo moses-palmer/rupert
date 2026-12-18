@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::{io, path::Path, time::Duration};
 
 use crossterm::{
     event::{self, Event, KeyCode},
@@ -52,6 +52,11 @@ where
             .map(|_| ())
             .or_else(|_| terminal.0.clear())
             .map_err(|e| format!("Failed to render TUI: {e}"));
+        if !event::poll(Duration::from_millis(100))
+            .map_err(|e| format!("Failed to poll events: {e}"))?
+        {
+            continue;
+        }
         if let Event::Key(key) = event::read().map_err(|e| format!("Failed to read event: {e}"))? {
             match key.code {
                 KeyCode::Left | KeyCode::Backspace => {

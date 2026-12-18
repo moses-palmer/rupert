@@ -1,9 +1,20 @@
-use std::{cell::RefCell, collections::HashSet, ops::Deref};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    ops::Deref,
+    sync::{
+        Arc, Mutex, Weak,
+        mpsc::{self, Receiver},
+    },
+    thread,
+};
 
 use comrak::{
     arena_tree::Node,
     nodes::{Ast, ListDelimType, ListType, NodeValue},
 };
+
+use image::{GenericImageView, ImageReader, Rgba};
 
 use syntect::{
     easy::HighlightLines,
@@ -13,6 +24,7 @@ use syntect::{
 };
 
 use ratatui::{
+    layout::Size,
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
 };
@@ -35,6 +47,18 @@ pub enum Error {
         /// The line number of the unsupported element.
         line: u32,
     },
+
+    /// An invalid image was encountered.
+    InvalidImage {
+        /// The error message.
+        message: String,
+
+        /// The image source.
+        source: String,
+
+        /// The line number of the unsupported element.
+        line: u32,
+    },
 }
 
 impl ::std::fmt::Display for Error {
@@ -45,6 +69,13 @@ impl ::std::fmt::Display for Error {
             }
             Error::UnsupportedElement { node, line } => {
                 write!(f, "unsupported element {node:?} on line {line}")
+            }
+            Error::InvalidImage {
+                message,
+                source,
+                line,
+            } => {
+                write!(f, "invalid image '{source}' on line {line}: {message}")
             }
         }
     }
@@ -60,21 +91,103 @@ pub struct Context<'a> {
 
     /// The known language syntax highlighting themes.
     pub theme: Theme,
+
+    /// The context used for images.
+    pub image: ImageContext,
 }
 
 impl<'a> Context<'a> {
     /// Constructs an empty context.
     pub fn empty() -> Result<Self, Error> {
+        let theme = ThemeSet::load_defaults()
+            .themes
+            .remove("base16-ocean.dark")
+            .ok_or_else(|| Error::Context {
+                message: format!("failed to load theme"),
+            })?;
+        let background_color = theme.settings.background.as_ref().map(image_color);
         Ok(Context {
             footnotes: Default::default(),
             syntax_set: SyntaxSet::load_defaults_newlines(),
-            theme: ThemeSet::load_defaults()
-                .themes
-                .remove("base16-ocean.dark")
-                .ok_or_else(|| Error::Context {
-                    message: format!("failed to load theme"),
-                })?,
+            theme,
+            image: ImageContext::try_new(background_color)?,
         })
+    }
+}
+
+/// The context used for images.
+pub struct ImageContext {
+    /// The image picker used to render images.
+    pub picker: ratatui_image::picker::Picker,
+
+    /// Resize requests waiting for a background worker.
+    workers: Mutex<
+        Vec<(
+            Receiver<ratatui_image::thread::ResizeRequest>,
+            Weak<Mutex<ratatui_image::thread::ThreadProtocol>>,
+        )>,
+    >,
+}
+
+impl ImageContext {
+    /// Creates a new image context.
+    pub fn try_new(background_color: Option<Rgba<u8>>) -> Result<Self, Error> {
+        let mut picker =
+            ratatui_image::picker::Picker::from_query_stdio().map_err(|e| Error::Context {
+                message: format!("failed to load image picker: {e}"),
+            })?;
+        picker.set_background_color(background_color);
+        Ok(ImageContext {
+            picker,
+            workers: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Creates a new image data from a dynamic image.
+    ///
+    /// # Arguments
+    /// *  `image` - The dynamic image.
+    pub fn image(&self, image: image::DynamicImage) -> Result<ImageData, Error> {
+        let size = image.dimensions();
+        let height = (size.1 as f32 / self.picker.font_size().height as f32).ceil() as u16;
+
+        let (sender, receiver) = mpsc::channel();
+        let protocol = Arc::new(Mutex::new(ratatui_image::thread::ThreadProtocol::new(
+            sender,
+            Some(self.picker.new_resize_protocol(image)),
+        )));
+
+        self.workers
+            .lock()
+            .unwrap()
+            .push((receiver, Arc::downgrade(&protocol)));
+        self.resize_in_background();
+
+        Ok(ImageData {
+            size,
+            height,
+            protocol,
+            previous_size: Arc::new(Mutex::new(Size::default())),
+        })
+    }
+
+    /// Starts a background thread to resize images.
+    pub fn resize_in_background(&self) {
+        for (receiver, protocol) in self.workers.lock().unwrap().drain(..) {
+            thread::spawn(move || {
+                while let Ok(request) = receiver.recv() {
+                    match request.resize_encode() {
+                        Ok(response) => {
+                            let Some(protocol) = protocol.upgrade() else {
+                                break;
+                            };
+                            protocol.lock().unwrap().update_resized_protocol(response);
+                        }
+                        _ => break,
+                    }
+                }
+            });
+        }
     }
 }
 
@@ -337,17 +450,68 @@ impl<'a> TableRow<'a> {
     }
 }
 
+/// A wrapper around the [ratatui_image::protocol::Protocol] type.
+#[derive(Clone)]
+pub struct ImageData {
+    /// The image size, in pixels.
+    size: (u32, u32),
+
+    /// The image height, in lines.
+    height: u16,
+
+    /// The stateful image protocol.
+    pub(crate) protocol: Arc<Mutex<ratatui_image::thread::ThreadProtocol>>,
+
+    /// The last size reported by the stateful protocol.
+    pub(crate) previous_size: Arc<Mutex<Size>>,
+}
+
+impl ImageData {
+    /// The size of this image, expressed in pixels.
+    pub fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    /// The height of this image, expressed in lines.
+    pub fn height(&self) -> u16 {
+        self.height
+    }
+}
+
+impl ::std::fmt::Debug for ImageData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ImageData {{ size: {:?}, ... }}", self.size)
+    }
+}
+
 /// Actual content.
 #[derive(Clone, Debug)]
 pub enum Content<'a> {
     /// A text block.
     Text(Text<'a>),
+
+    /// An image.
+    Image {
+        /// The image
+        image: ImageData,
+
+        /// The title.
+        title: Option<String>,
+
+        /// The alt text.
+        alt: Option<Text<'a>>,
+    },
 }
 
 impl<'a> From<Inline<'a>> for Content<'a> {
     fn from(value: Inline<'a>) -> Self {
         match value {
             Inline::Text(spans) => Content::Text(Line::from(spans).into()),
+            Inline::Image(image, title, alt) => Content::Image {
+                image,
+                title,
+                alt: alt.and_then(|alt| alt.as_text()),
+            },
         }
     }
 }
@@ -415,6 +579,16 @@ impl<'a> Inlines<'a> {
         Ok(())
     }
 
+    /// Adds a image to the last item in this collection.
+    ///
+    /// # Arguments
+    /// *  `image` - The loaded image data.
+    /// *  `title` - The image title.
+    /// *  `alt` - The image alt text.
+    fn push_image(&mut self, image: ImageData, title: Option<String>, alt: Option<Inlines<'a>>) {
+        self.0.push(Inline::Image(image, title, alt));
+    }
+
     /// Adds a span to the last item in this collection.
     ///
     /// # Arguments
@@ -456,6 +630,39 @@ impl<'a> Inlines<'a> {
             FootnoteReference(footnote) => {
                 let index = context.footnotes.reference(&footnote.name);
                 self.push_span(Footnotes::index_to_superscript(index).to_string().into());
+                Ok(())
+            }
+
+            Image(node) => {
+                let dynamic_image = ImageReader::open(&node.url)
+                    .map_err(|e| format!("failed to open image: {e}"))
+                    .and_then(|buffer| {
+                        buffer
+                            .decode()
+                            .map_err(|e| format!("failed to decode image: {e}"))
+                    })
+                    .map_err(|message| Error::InvalidImage {
+                        message,
+                        source: node.url.to_owned(),
+                        line: source.data.borrow().sourcepos.start.line as u32,
+                    })?;
+                self.push_image(
+                    context.image.image(dynamic_image)?,
+                    if !node.title.is_empty() {
+                        Some(node.title.to_owned())
+                    } else {
+                        None
+                    },
+                    if source.children().count() > 0 {
+                        Some(Inlines::from_nodes(
+                            context,
+                            source.children(),
+                            Style::new(),
+                        )?)
+                    } else {
+                        None
+                    },
+                );
                 Ok(())
             }
 
@@ -512,7 +719,7 @@ impl<'a> Inlines<'a> {
             }),
 
             // These are not supported
-            HtmlInline(_) | Image(_) => Err(Error::UnsupportedElement {
+            HtmlInline(_) => Err(Error::UnsupportedElement {
                 node: node.clone(),
                 line: source.data.borrow().sourcepos.start.line as u32,
             }),
@@ -530,6 +737,9 @@ impl<'a> Inlines<'a> {
 pub enum Inline<'a> {
     /// A text item.
     Text(Vec<Span<'a>>),
+
+    /// An image item with a title and an alt text.
+    Image(ImageData, Option<String>, Option<Inlines<'a>>),
 }
 
 impl<'a> From<String> for Inline<'a> {
@@ -550,6 +760,14 @@ impl<'a> From<Span<'a>> for Inline<'a> {
 /// *  `color` - The colour to convert.
 pub fn color(color: &SyntectColor) -> Color {
     Color::Rgb(color.r, color.g, color.b)
+}
+
+/// Converts a _syntect_ colour to an _image_ colour.
+///
+/// # Arguments
+/// *  `color` - The colour to convert.
+pub fn image_color(color: &SyntectColor) -> Rgba<u8> {
+    [color.r, color.g, color.b, 255].into()
 }
 
 /// Converts a collection of markdown AST nodes to sections.

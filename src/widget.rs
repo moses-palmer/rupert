@@ -1,10 +1,13 @@
+use std::ops::DerefMut;
+
 use ratatui::{
     buffer::Buffer,
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Color, Modifier, Style, Stylize},
     text::{Line, Span, Text},
     widgets::{Block, Borders, Paragraph, Row, Table, Widget, Wrap},
 };
+use ratatui_image::{Resize, StatefulImage};
 
 use crate::{
     configuration::Configuration,
@@ -308,6 +311,11 @@ impl<'a> Section<'a> {
                 .filter(|line| Self::contains_non_whitespace(&line.spans))
                 .map(|line| Self::height_line(width, 0, &line.spans))
                 .sum(),
+            Content::Image { image, title, alt } => {
+                title.as_ref().map(|_| 1).unwrap_or(0)
+                    + image.height()
+                    + alt.as_ref().map(|_| 1).unwrap_or(0)
+            }
         }
     }
 
@@ -528,6 +536,57 @@ impl<'a> Section<'a> {
                     Paragraph::new(text.clone())
                         .wrap(Wrap { trim: true })
                         .render(area, buf);
+                }
+            }
+            Content::Image { image, title, alt } => {
+                let mut protocol = image.protocol.lock().unwrap();
+
+                let size_for = protocol.size_for(Resize::Scale(None), area.into());
+                let size = size_for.unwrap_or_else(|| *image.previous_size.lock().unwrap());
+                if size_for.is_some() {
+                    *image.previous_size.lock().unwrap() = size;
+                }
+
+                if size.width > 0 || size.height > 0 {
+                    const ALT_MIN_HEIGHT: u16 = 3;
+                    const TITLE_MIN_HEIGHT: u16 = 2;
+                    let show_alt = alt.is_some() && area.height > ALT_MIN_HEIGHT;
+                    let alt_d = if show_alt { 1 } else { 0 };
+                    let show_title = title.is_some() && area.height > TITLE_MIN_HEIGHT;
+                    let title_d = if show_title { 1 } else { 0 };
+
+                    let image_width = size.width.min(area.width);
+                    let image_area = Rect::new(
+                        area.x + (area.width - size.width) / 2,
+                        area.y + alt_d,
+                        image_width,
+                        area.height - title_d - alt_d,
+                    );
+
+                    if let Some(alt) = alt.as_ref().filter(|_| show_alt) {
+                        let area = area.clone().resize((area.width, 1).into());
+                        ratatui::widgets::Paragraph::new(alt.clone())
+                            .centered()
+                            .bold()
+                            .render(area, buf);
+                    }
+                    ratatui::widgets::StatefulWidget::render(
+                        StatefulImage::new(),
+                        image_area,
+                        buf,
+                        protocol.deref_mut(),
+                    );
+                    if let Some(title) = title.as_ref().filter(|_| show_title) {
+                        let area = {
+                            let mut a = area.clone().resize((area.width, 1).into());
+                            a.y = area.y + area.height - 1;
+                            a
+                        };
+                        ratatui::widgets::Paragraph::new(Line::from(title.as_str()))
+                            .centered()
+                            .italic()
+                            .render(area, buf);
+                    }
                 }
             }
         }
